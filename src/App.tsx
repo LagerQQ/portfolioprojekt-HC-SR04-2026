@@ -4,6 +4,7 @@ import { generateClient } from "aws-amplify/data";
 
 import moment from "moment";
 import { Line } from 'react-chartjs-2';
+import { isFiniteMeasurement, isValidDistance, latestValidDistance, readingsForDevice } from './telemetry';
 
 import {
   Badge,
@@ -29,6 +30,7 @@ import {
   Tooltip,
   Legend,
 } from 'chart.js';
+import type { ChartOptions } from 'chart.js';
 
 
 ChartJS.register(
@@ -42,6 +44,36 @@ ChartJS.register(
 );
 
 const client = generateClient<Schema>();
+
+const distanceChartOptions: ChartOptions<'line'> = {
+  responsive: true,
+  interaction: { mode: 'index', intersect: false },
+  scales: {
+    x: { title: { display: true, text: 'Date and time' } },
+    y: {
+      title: { display: true, text: 'Distance (cm)' },
+      ticks: { callback: (value) => `${value} cm` },
+    },
+  },
+};
+
+const legacyChartOptions: ChartOptions<'line'> = {
+  responsive: true,
+  interaction: { mode: 'index', intersect: false },
+  scales: {
+    x: { title: { display: true, text: 'Date and time' } },
+    y: {
+      type: 'linear',
+      position: 'left',
+      ticks: { callback: (value) => `${value} °C` },
+    },
+    y1: {
+      type: 'linear',
+      position: 'right',
+      ticks: { callback: (value) => `${value} %` },
+    },
+  },
+};
 
 function readShadow(value: unknown): { sendInterval?: number } {
   try {
@@ -63,22 +95,23 @@ function App() {
 
   const [devices, setDevices] = useState<Array<Schema["Devices"]["type"]>>([]);
   const [telemetries, setTelemetry] = useState<Array<Schema["Telemetry"]["type"]>>([]);
-  const [_currentTime, setCurrentTime] = useState(Date.now());
+  const [currentTime, setCurrentTime] = useState<number | undefined>();
+  const selectedDeviceId = devices.some((device) => device.device_id === selectedOption)
+    ? selectedOption
+    : devices.find((device) => device.device_type === 'esp32')?.device_id ?? devices[0]?.device_id ?? '';
 
   useEffect(() => {
-    const filter = selectedOption && selectedOption !== "all"
-      ? { filter: { device_id: { eq: selectedOption } } }
-      : {};
-
-    client.models.Telemetry.observeQuery(filter).subscribe({
+    const subscription = client.models.Telemetry.observeQuery().subscribe({
       next: (data) => { setTelemetry([...data.items]) },
     });
-  }, [selectedOption]); // Re-run when selectedOption changes
+    return () => subscription.unsubscribe();
+  }, []);
 
   useEffect(() => {
-    client.models.Devices.observeQuery().subscribe({
+    const subscription = client.models.Devices.observeQuery().subscribe({
       next: (data) => { setDevices([...data.items]) },
     });
+    return () => subscription.unsubscribe();
   }, []);
 
   // Update current time every 30 seconds to refresh "Last Seen" timestamps
@@ -89,10 +122,6 @@ function App() {
 
     return () => clearInterval(interval);
   }, []);
-
-  function deleteTelemetry(device_id: string, timestamp: string) {
-    client.models.Telemetry.delete({ device_id, timestamp })
-  }
 
   function createDevice() {
     if (!newDeviceId) return;
@@ -108,78 +137,51 @@ function App() {
     client.models.Devices.delete({ device_id })
   }
 
-  const chartOptions = {
+  const selectedTelemetries = readingsForDevice(telemetries, selectedDeviceId);
+  const labels = selectedTelemetries.map((reading) =>
+    moment(Number(reading.timestamp)).format('YYYY-MM-DD HH:mm:ss'),
+  );
+  const latestDistance = latestValidDistance(selectedTelemetries);
+  const hasLegacyMeasurements = selectedTelemetries.some((reading) =>
+    isFiniteMeasurement(reading.temperature) || isFiniteMeasurement(reading.humidity),
+  );
 
-    onClick: function (evt: any, element: string | any[]) {
-      evt;
-      if (element.length > 0) {
-        var ind = element[0].index;
-        deleteTelemetry(telemetries[ind].device_id, telemetries[ind].timestamp.toString())
-      }
-    },
-
-    responsive: true,
-    interaction: {
-      mode: 'index' as const,
-      intersect: false,
-    },
-    stacked: false,
-    plugins: {
-      title: {
-        display: true,
-        text: telemetries[0]?.device_id ? telemetries[0].device_id : "",
-      },
-    },
-    scales: {
-      y: {
-        type: 'linear' as const,
-        display: true,
-        position: 'left' as const,
-        ticks: {
-          callback: function (value: any) {
-            return value + ' °C';
-          }
-        }
-      },
-      y1: {
-        type: 'linear' as const,
-        display: true,
-        position: 'right' as const,
-        ticks: {
-          callback: function (value: any) {
-            return value + ' %';
-          }
-        }
-      }
-    },
+  const distanceChartData = {
+    labels,
+    datasets: [{
+      label: 'Distance (cm)',
+      data: selectedTelemetries.map((reading) =>
+        isValidDistance(reading.distanceCm) ? reading.distanceCm : null,
+      ),
+      borderColor: 'rgb(54, 162, 235)',
+      backgroundColor: 'rgba(54, 162, 235, 0.5)',
+      spanGaps: false,
+    }],
   };
 
-
-  const cartData = {
-    labels: telemetries.map((data) => {
-      return moment(parseInt(data?.timestamp)).format("YYYY-MM-DD HH:mm:ss");
-    }),
+  const legacyChartData = {
+    labels,
     datasets: [
       {
         label: 'Temperature',
-        data: telemetries.map((data) => {
-          return data?.temperature;
-        }),
-        tension: 0.4,
+        data: selectedTelemetries.map((reading) =>
+          isFiniteMeasurement(reading.temperature) ? reading.temperature : null,
+        ),
         borderColor: 'rgb(255, 99, 132)',
         backgroundColor: 'rgba(255, 99, 132, 0.5)',
         yAxisID: 'y',
+        spanGaps: false,
       },
       {
         label: 'Humidity',
-        data: telemetries.map((data) => {
-          return data?.humidity;
-        }),
-        tension: 0.4,
+        data: selectedTelemetries.map((reading) =>
+          isFiniteMeasurement(reading.humidity) ? reading.humidity : null,
+        ),
         borderColor: 'rgb(99, 255, 132)',
         backgroundColor: 'rgba(99, 255, 132, 0.5)',
         yAxisID: 'y1',
-      }
+        spanGaps: false,
+      },
     ],
   };
 
@@ -223,6 +225,8 @@ function App() {
         {(item, index) => {
           const desired = readShadow(item.shadow_desired).sendInterval;
           const reported = readShadow(item.shadow_reported).sendInterval;
+          const deviceReadings = readingsForDevice(telemetries, item.device_id);
+          const lastSeenTimestamp = deviceReadings[deviceReadings.length - 1]?.timestamp;
           return (
             <Card
               key={index}
@@ -241,7 +245,7 @@ function App() {
                   </Badge>
                 </Flex>
                 <Flex>
-                  Last Seen: {telemetries.filter(t => t.device_id === item.device_id).sort((a, b) => parseInt(b.timestamp) - parseInt(a.timestamp))[0]?.timestamp ? moment(parseInt(String(telemetries.filter(t => t.device_id === item.device_id).sort((a, b) => parseInt(b.timestamp) - parseInt(a.timestamp))[0].timestamp))).fromNow() : "Never"}
+                  Last Seen: {lastSeenTimestamp ? moment(Number(lastSeenTimestamp)).from(currentTime) : "Never"}
                 </Flex>
                 <br />
                 <Flex>ID: {item.device_id}</Flex>
@@ -313,18 +317,38 @@ function App() {
       <SelectField
         label="Telemetry"
         descriptiveText="Select a device"
-        value={selectedOption}
+        value={selectedDeviceId}
         onChange={(e) => { setSelectedOption(e.target.value) }}
       >
-        <option value="all">All</option>
+        <option value="" disabled>Select a device</option>
         {devices.map((device) => (
           <option key={device.device_id} value={device.device_id}>{device.device_id}</option>
         ))}
       </SelectField>
 
-      <View padding="xs"></View>
-
-      <Line options={chartOptions} data={cartData}></Line>
+      <View padding="xs">
+        {selectedDeviceId ? (
+          <>
+            <h3>Distance</h3>
+            {latestDistance !== null ? (
+              <>
+                <div>Latest distance: {latestDistance} cm</div>
+                <Line options={distanceChartOptions} data={distanceChartData} />
+              </>
+            ) : (
+              <div>No valid distance measurements for this device.</div>
+            )}
+            {hasLegacyMeasurements && (
+              <>
+                <h3>Temperature and humidity</h3>
+                <Line options={legacyChartOptions} data={legacyChartData} />
+              </>
+            )}
+          </>
+        ) : (
+          <div>Select a device to view telemetry.</div>
+        )}
+      </View>
 
       <Divider padding="xs" />
 
