@@ -14,9 +14,11 @@ const client = generateClient<Schema>({ authMode: 'iam' });
 export const handler: Schema['UpdateDeviceShadow']['functionHandler'] = async (event) => {
   const { device_id, sendInterval } = event.arguments;
 
-  if (sendInterval < 60) {
-    throw new Error('sendInterval must be at least 60 seconds');
+  if (!Number.isInteger(sendInterval) || sendInterval < 1 || sendInterval > 3600) {
+    throw new Error('sendInterval must be a whole number from 1 to 3600 seconds');
   }
+
+  const intervalMs = sendInterval * 1000;
 
   const userId = event.identity && 'sub' in event.identity ? event.identity.sub : undefined;
 
@@ -40,7 +42,7 @@ export const handler: Schema['UpdateDeviceShadow']['functionHandler'] = async (e
   await iotData.send(new UpdateThingShadowCommand({
     thingName: device_id,
     payload: Buffer.from(JSON.stringify({
-      state: { desired: { sendInterval: sendInterval * 1000 } },
+      state: { desired: { sendInterval: intervalMs } },
     })),
   }));
 
@@ -55,7 +57,7 @@ export const handler: Schema['UpdateDeviceShadow']['functionHandler'] = async (e
     device_id,
     shadow_desired: JSON.stringify({
       ...currentDesired,
-      sendInterval: sendInterval * 1000,
+      sendInterval: intervalMs,
     }),
   });
 
