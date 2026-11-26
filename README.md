@@ -1,6 +1,26 @@
 # SENTINEL – IoT Distance Monitoring System
 
-SENTINEL measures distance with an HC-SR04 and an Arduino Nano ESP32, sends measured centimeters through AWS IoT Core, and stores telemetry through an Amplify Gen 2 backend. This repository is a separate portfolio copy of the working school project. **This new repository has not been deployed.**
+SENTINEL measures distance with an HC-SR04 and an Arduino Nano ESP32, sends measured centimeters through AWS IoT Core, and stores telemetry through an Amplify Gen 2 backend. This repository contains the portfolio version of the working school project, including a React dashboard for distance history, connection status, Device Shadow settings, and optional Discord notifications. The screenshots below document the existing environment; they do not establish which Git commit or Amplify branch is deployed.
+
+## System architecture
+
+![SENTINEL system architecture: hardware, telemetry, Device Shadow, connection status, authentication and Discord](docs/diagrams/sentinel-architecture.svg)
+
+[Editable Mermaid source](docs/diagrams/sentinel-architecture.mmd) · [Architecture and integration contracts](docs/architecture.md)
+
+The diagram separates telemetry, Device Shadow, online/offline status, and Discord flows. Repeated service boxes refer to the same components. **IoT Rules marked with an asterisk are external configuration**; dashed Shadow/status links describe the integration contracts expected by the handlers, not verified deployed rules.
+
+## Dashboard
+
+![SENTINEL dashboard showing distance history, latest measurement, reported interval and connection status](docs/screenshots/sentinel-dashboard.png)
+
+The dashboard shows the latest valid distance in centimeters, a history chart, recent readings, the reported sending interval, and device connection status. It also supports device records, desired interval updates, and separate telemetry/status webhook toggles. Connection status comes from `Devices.status`, independently of the last telemetry timestamp.
+
+## Discord telemetry
+
+![Discord telemetry channel with distance notifications from SENTINEL](docs/screenshots/discord-telemetry.png)
+
+Telemetry and connection-status handlers can send Discord embeds after successful database writes, when the corresponding per-device toggle and webhook URL are set. The screenshot shows distance notifications; connection-status notifications are implemented in the source but are not demonstrated by this image.
 
 ## System
 
@@ -8,8 +28,8 @@ SENTINEL measures distance with an HC-SR04 and an Arduino Nano ESP32, sends meas
 | --- | --- |
 | Device | Arduino Nano ESP32 (ESP32-S3), HC-SR04, four-channel 3.3 V/5 V logic level converter |
 | Transport | Wi-Fi, MQTT over TLS with device certificates, AWS IoT Core, Device Shadow |
-| Backend | IoT Rule, Lambda handlers, Amplify Gen 2 Data models backed by DynamoDB |
-| UI | React, Vite, Amplify client |
+| Backend | External IoT Rules, Lambda handlers, Amplify Gen 2 Data / AppSync GraphQL backed by DynamoDB |
+| UI | React, Vite, Amplify client, Cognito email sign-in |
 
 The firmware publishes numeric `distanceCm` to `<device-id>/telemetry`. The existing IoT Rule adds `device_id` and a timestamp before invoking `graphqlIoTCoreTelemetry`; that handler requires a matching `Devices` record with an `owner`. Temperature and humidity remain optional for older data and the SMHI job. See [architecture](docs/architecture.md) for the full data and Shadow flows.
 
@@ -42,16 +62,17 @@ npm ci
 node --test amplify/functions/graphqlIoTCoreTelemetry/handler.test.mjs
 ```
 
-The React app imports `amplify_outputs.json` from the root. Obtain that file from **your own** Amplify environment before running `npm run dev` or `npm run build`; it is deliberately not included or tracked. Amplify's generated `.amplify/` function types are likewise omitted and are produced during backend synthesis. The existing `amplify.yml` contains `ampx pipeline-deploy`, so connecting and pushing this repository to Amplify Hosting can change AWS resources. No such action is part of this copy.
+The React app imports `amplify_outputs.json` from the root. Obtain that file from **your own** Amplify environment before running `npm run dev` or `npm run build`; it is deliberately not included or tracked. Amplify's generated `.amplify/` function types are likewise omitted and are produced during backend synthesis. The existing `amplify.yml` contains `ampx pipeline-deploy`, so connecting and pushing this repository to Amplify Hosting can change AWS resources. Deployment is a separate operational step; cloning this repository does not deploy or identify the running AWS environment.
 
 For the firmware, install **Arduino ESP32 Boards**, **ArduinoJson**, and **MQTT by Joel Gaehwiler**. Copy `firmware/aws-iot-esp32/v1_aws_iotcore_esp32/secrets.example.h` to `secrets.h` in the same directory, replace every placeholder locally, and keep that file private. Open the `.ino` in Arduino IDE, select **Arduino Nano ESP32**, and use Serial Monitor at 115200 baud. The standalone HC-SR04 test requires no AWS configuration. Do not flash either sketch until its wiring and target board are checked.
 
-## Verification status
+## Verification and deployment status
 
-- **Physically verified in the existing project:** the standalone HC-SR04 test measured real distances of approximately 3.6–120.9 cm.
-- **Observed in the existing AWS setup:** the Nano published a real `distanceCm` measurement to its `<device-id>/telemetry` topic.
-- **Backend source:** the distance-aware handler and its seven local tests are included. The existing `Devices` model has a record for the test device with an `owner`, as previously confirmed.
-- **Not yet verified for this new repository:** a fresh Amplify backend deployment, IoT Rule and device provisioning in a new environment, a new `amplify_outputs.json`, and end-to-end data display in the React UI. The current UI has not been extended to display `distanceCm`.
+- **Previously verified on hardware:** the standalone HC-SR04 test measured approximately 3.6–120.9 cm, and the Nano published a real `distanceCm` measurement to its telemetry topic in the existing AWS setup.
+- **Shown in the supplied screenshots (26 November 2026):** the dashboard displays distance history, a 3.3 cm latest measurement, a reported 10 s interval and connected status; Discord displays distance notifications.
+- **Implemented in this repository:** distance-aware telemetry ingestion and display, owner-scoped data, device registration, connection-status handling, desired/reported Shadow display, interval control, and configurable Discord notifications. Local tests cover telemetry ingestion, Shadow interval validation and ownership, data schema, and dashboard helpers.
+- **Environment-specific:** IoT Rules and their Lambda invocation permissions, device certificates/policies, a matching `Devices` owner record, and generated Amplify outputs must exist in the target environment. The source does not provision the IoT Rules. A dashboard device record does not provision an AWS IoT Thing or certificate.
+- **Not established by this documentation review:** the current AWS stack state, the deployed commit/branch, or reproducibility in a fresh AWS environment. No AWS inspection, deployment, or new end-to-end hardware test was performed.
 
 ## Security and attribution
 

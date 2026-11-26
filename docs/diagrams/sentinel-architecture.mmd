@@ -1,0 +1,90 @@
+---
+title: SENTINEL · System architecture
+config:
+  theme: base
+  look: classic
+  htmlLabels: false
+  fontFamily: 'Segoe UI, Arial, sans-serif'
+  themeCSS: 'text { font-family: Segoe UI, Arial, sans-serif !important; }'
+  themeVariables:
+    fontFamily: 'Segoe UI, Arial, sans-serif'
+    fontSize: 17px
+    primaryColor: '#102a3a'
+    primaryTextColor: '#edf6fc'
+    primaryBorderColor: '#47718b'
+    lineColor: '#7795ab'
+    secondaryColor: '#102a3a'
+    tertiaryColor: '#0b1d2b'
+    clusterBkg: '#0b1d2b'
+    clusterBorder: '#29465b'
+    titleColor: '#edf6fc'
+    edgeLabelBackground: '#0b1d2b'
+  flowchart:
+    htmlLabels: false
+    useMaxWidth: false
+    curve: linear
+    nodeSpacing: 25
+    rankSpacing: 30
+    padding: 16
+---
+flowchart TB
+  accTitle: SENTINEL system architecture
+  accDescr: Separate hardware, authentication, telemetry, Device Shadow, connection status and Discord flows. Repeated nodes refer to the same services. IoT Rules are configured outside this repository.
+
+  subgraph hardware["01 / EDGE · Physical measurement and secure transport"]
+    direction LR
+    sensor["HC-SR04\nUltrasonic sensor · 5 V"] <-->|TRIG / ECHO| level["Logic level converter\n5 V ↔ 3.3 V"] <-->|D2 / D3| nano["Arduino Nano ESP32\nESP32-S3 · distanceCm"] <-->|WiFi| wifi["WiFi network"] <-->|"MQTT / mutual TLS · 8883"| broker["AWS IoT Core\nDevice certificate"]
+  end
+
+  subgraph access["02 / APPLICATION · Identity and owner-scoped data"]
+    direction LR
+    cognito["Amazon Cognito\nEmail sign-in"] -->|Session| ui["React dashboard\nVite · Amplify client"] <-->|"Queries / mutations\nobserveQuery subscriptions"| api["Amplify Data\nAppSync GraphQL API"] <-->|Models| db[("DynamoDB\nDevices · Telemetry")]
+  end
+
+  subgraph telemetry["03 / TELEMETRY · Distance measurements"]
+    direction LR
+    tdevice["Nano → IoT Core\ndevice-id/\ntelemetry"] -->|distanceCm| trule["IoT Rule *\nAdd device_id + timestamp"] -->|Invoke| tlambda["Lambda\nTelemetry ingestion"] -->|"Validate + look up owner\nCreate Telemetry"| tdata["Amplify Data / DynamoDB"] -->|observeQuery| tui["React dashboard\nLatest cm + history"]
+  end
+
+  subgraph shadow["04a / DEVICE SHADOW · Send desired interval"]
+    direction LR
+    sui["React → Amplify Data\nShadow mutation\n1–3600 seconds"] -->|Mutation| slambda["Lambda\nUpdate Shadow\nOwner + ESP32 check"] -->|"Seconds → ms\nUpdateThingShadow"| sh["AWS IoT Core\nDevice Shadow"] -->|"MQTT/TLS\ndelta / get accepted"| snano["Nano ESP32\nApply sendInterval"]
+    slambda -->|Cache desired| sdata["Amplify Data / Devices\nshadow_desired"]
+  end
+
+  subgraph reported["04b / DEVICE SHADOW · Report applied settings"]
+    direction LR
+    rnano["Nano ESP32"] -->|"MQTT/TLS\nreported update"| rshadow["AWS IoT Core\nDevice Shadow"] -.->|Event mapping| srule["IoT Rule *\nShadow → handler payload"] -.->|Invoke| store["Lambda\nStore Shadow"] -->|Store both states| rdata["Amplify Data / Devices\nDesired + reported"] -->|observeQuery| sview["React dashboard\nDesired / reported interval"]
+  end
+
+  subgraph status["05 / ONLINE / OFFLINE · Connection events, independent of telemetry"]
+    direction LR
+    presence["AWS IoT Core\nConnection lifecycle"] -.->|connected / disconnected| prule["IoT Rule *\nclientId · eventType\ntimestamp"] -.->|Invoke| plambda["Lambda\nConnection status"] -->|"Look up owner\nUpdate Devices.status"| pdata["Amplify Data / DynamoDB"] -->|observeQuery| pui["React dashboard\nOnline / offline / unknown"]
+  end
+
+  subgraph discord["06 / DISCORD · Optional notifications after successful data writes"]
+    direction LR
+    config["React settings\nURL + separate toggles"] -->|Save via Amplify Data| prefs["Devices\nwebhook_url\ntelemetry / status enabled"] -->|Read settings| notify["Telemetry / status\nLambda handlers"] -->|HTTPS POST · embed| hook["Discord webhook\nDistance / connection status"]
+  end
+
+  hardware ~~~ access ~~~ telemetry ~~~ shadow ~~~ reported ~~~ status ~~~ discord
+
+  classDef teal fill:#103b40,stroke:#38d6c3,color:#effffc,stroke-width:2px
+  classDef violet fill:#292441,stroke:#b6a1f4,color:#f5f0ff,stroke-width:2px
+  classDef amber fill:#3b3020,stroke:#e6b660,color:#fff8e9,stroke-width:2px
+  classDef blue fill:#172e48,stroke:#78b3ed,color:#f2f8ff,stroke-width:2px
+  classDef external fill:#102a3a,stroke:#7795ab,color:#edf6fc,stroke-dasharray:5 4
+  class sensor,level,nano,wifi,broker,tdevice,tlambda,tdata,tui teal
+  class sui,slambda,sh,snano,rnano,rshadow,store,sdata,rdata,sview violet
+  class presence,plambda,pdata,pui amber
+  class cognito,ui,api,db,config,prefs,notify,hook blue
+  class trule,srule,prule external
+
+%% * IoT Rules are external configuration, not provisioned in amplify/backend.ts.
+%% Dashed Shadow/status links are integration contracts inferred from handlers;
+%% their deployed SQL and topic mappings have not been inspected.
+%% Repeated service nodes show separate flows, not separate deployments.
+%% The retained SMHI scheduled job is documented in docs/architecture.md.
+
+%% Lambda mapping: Telemetry ingestion = graphqlIoTCoreTelemetry; Connection status = graphqlIoTCoreStatus.
+%% Update Shadow = updateDeviceShadow; Store Shadow = storeDeviceShadow.
